@@ -36,3 +36,9 @@ uses the package version unless an explicit `version` is supplied, builds the
 real artifacts, and exercises registry validation without publishing packages,
 creating a GitHub release, generating attestations, or updating downstream
 packaging.
+
+The workflow's own checks are make targets that run locally too:
+`make release-metadata DRY_RUN=true` checks the version and prints the tag a
+release would use, and `make pypi-check` runs the strict twine check on the
+wheels and sdist in `target/wheels` (build them with `maturin build --release`
+and `maturin sdist`). `make check` covers the metadata script's cases.
