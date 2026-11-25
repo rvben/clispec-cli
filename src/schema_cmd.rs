@@ -10,7 +10,7 @@ pub fn print_schema() {
         "name": "clispec",
         "version": env!("CARGO_PKG_VERSION"),
         "description": "Score CLI tools against The CLI Spec",
-        "output": {"tty": "text", "piped": "json", "ci": "json", "ci_env_vars": ["CI"]},
+        "output": {"tty": "text", "piped": "json", "ci": "json", "ci_env_vars": crate::CI_ENV_VARS},
         "global_args": [
             {"name": "--output", "type": "string", "required": false, "default": "auto",
              "short": "-o",

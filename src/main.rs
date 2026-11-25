@@ -9,8 +9,12 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
-/// Output format. `auto` (default) emits JSON when stdout is not a TTY,
-/// human-readable on a TTY.
+/// The variables that select the CI default (JSON) in `auto` mode, as the
+/// schema declares them in `output.ci_env_vars`.
+pub const CI_ENV_VARS: &[&str] = &["CI"];
+
+/// Output format. `auto` (default) emits JSON when stdout is not a TTY or a CI
+/// marker is active, human-readable on a TTY otherwise.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormat {
     #[default]
@@ -21,7 +25,8 @@ pub enum OutputFormat {
 
 impl OutputFormat {
     /// Whether structured JSON should be emitted. `--json` forces it; `auto`
-    /// decides by TTY detection on stdout.
+    /// emits the declared CI default under CI and otherwise decides by TTY
+    /// detection on stdout.
     fn is_json(self, json_alias: bool) -> bool {
         if json_alias {
             return true;
@@ -29,9 +34,25 @@ impl OutputFormat {
         match self {
             OutputFormat::Json => true,
             OutputFormat::Text => false,
-            OutputFormat::Auto => !std::io::stdout().is_terminal(),
+            OutputFormat::Auto => {
+                auto_is_json(std::io::stdout().is_terminal(), |key| std::env::var_os(key))
+            }
         }
     }
+}
+
+/// `auto` mode: JSON when stdout is not a terminal or any CI marker is active.
+fn auto_is_json(tty: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    !tty || CI_ENV_VARS
+        .iter()
+        .any(|key| var(key).is_some_and(|value| marker_active(&value)))
+}
+
+/// A CI marker is active when set to a non-empty value other than `0` or
+/// `false` (case-insensitive).
+fn marker_active(value: &std::ffi::OsStr) -> bool {
+    let value = value.to_string_lossy();
+    !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
 }
 
 #[derive(Parser)]
@@ -194,5 +215,28 @@ mod tests {
         assert!(!OutputFormat::Text.is_json(false));
         // --json forces JSON even over an explicit text format.
         assert!(OutputFormat::Text.is_json(true));
+    }
+
+    #[test]
+    fn auto_emits_the_declared_ci_default_on_a_terminal() {
+        let env = |value: Option<&str>| {
+            let value = value.map(std::ffi::OsString::from);
+            move |key: &str| (key == "CI").then(|| value.clone()).flatten()
+        };
+        for active in ["true", "1", "yes", "TRUE", "github"] {
+            assert!(auto_is_json(true, env(Some(active))), "CI={active}");
+        }
+        for inactive in [None, Some(""), Some("0"), Some("false"), Some("False")] {
+            assert!(!auto_is_json(true, env(inactive)), "CI={inactive:?}");
+        }
+        assert!(auto_is_json(false, env(None)));
+    }
+
+    #[test]
+    fn auto_honors_every_marker_the_schema_declares() {
+        assert_eq!(CI_ENV_VARS, ["CI"]);
+        for key in CI_ENV_VARS {
+            assert!(auto_is_json(true, |k| (k == *key).then(|| "true".into())));
+        }
     }
 }
