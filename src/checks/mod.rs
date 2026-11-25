@@ -182,8 +182,8 @@ impl CheckContext {
     }
 
     fn representative_example(&self) -> Option<Probe> {
-        let commands = self.schema_json.as_ref()?.get("commands")?.as_array()?;
-        let example = find_command(commands, &self.subcommand.join(" "))?.get("example")?;
+        let schema = self.schema_json.as_ref()?;
+        let example = find_schema_command(schema, &self.subcommand)?.get("example")?;
         let extra_args: Vec<String> = example
             .get("args")
             .and_then(|a| a.as_array())
@@ -201,6 +201,26 @@ impl CheckContext {
             .map(String::from);
         Some(Probe { args, stdin })
     }
+}
+
+/// The schema entry the probes take the representative command's example
+/// from: the command at that space-joined path in an array-form `commands`.
+pub fn find_schema_command<'a>(
+    schema: &'a serde_json::Value,
+    subcommand: &[String],
+) -> Option<&'a serde_json::Value> {
+    let commands = schema.get("commands")?.as_array()?;
+    find_command(commands, &subcommand.join(" "))
+}
+
+/// Whether a schema command declares that it changes state: a v0.3 `effects`
+/// of `idempotent` or `non_idempotent`, or, without one, the v0.2
+/// `mutating: true`.
+pub fn declares_mutating(command: &serde_json::Value) -> bool {
+    let effects = command.get("effects").and_then(|e| e.as_str());
+    let legacy_mutating = command.get("mutating").and_then(|m| m.as_bool());
+    matches!(effects, Some("idempotent" | "non_idempotent"))
+        || (effects.is_none() && legacy_mutating == Some(true))
 }
 
 /// Find a command by its space-joined path ("scan" or "apps list"), recursing
