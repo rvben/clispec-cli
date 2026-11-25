@@ -118,27 +118,32 @@ fn run_full(
         buf
     });
 
-    // Feed stdin (if any), then close it so the child sees EOF. Done after the
-    // reader threads start so a chatty child cannot deadlock us on a full pipe.
-    if let Some(input) = stdin
-        && let Some(mut pipe) = child.stdin.take()
-    {
-        use std::io::Write;
-        let _ = pipe.write_all(input.as_bytes());
-    }
-
     // Wait up to `timeout`, killing the child if it overruns. A hanging probed
     // tool must never hang the scorer. Output captured before the kill is kept
     // as-is (no synthetic message that would clobber a tool's last-line error
     // envelope); the -1 exit code signals the abnormal termination.
     let start = Instant::now();
-    let exit_code = loop {
+
+    // Feed stdin (if any) on its own thread, then close it so the child sees
+    // EOF. A child that stops reading would block the write once the pipe
+    // buffer fills, so the write runs inside the timeout rather than before
+    // it; killing the child closes the pipe and ends the write.
+    let writer = stdin.zip(child.stdin.take()).map(|(input, mut pipe)| {
+        let input = input.to_string();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = pipe.write_all(input.as_bytes());
+        })
+    });
+    // The exit code, and whether the scorer ended the child itself: a child
+    // killed by a signal of its own also reports -1, but finished on its own.
+    let (exit_code, killed) = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(Some(status)) => break (status.code().unwrap_or(-1), false),
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     kill_and_reap(&mut child);
-                    break -1;
+                    break (-1, true);
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
@@ -147,9 +152,27 @@ fn run_full(
             // reach EOF — otherwise the join() below would block forever.
             Err(_) => {
                 kill_and_reap(&mut child);
-                break -1;
+                break (-1, true);
             }
         }
+    };
+
+    // The child can exit while a process it started still reads its stdin.
+    // The probe is complete only once all of the input is written, within the
+    // same deadline; past it the whole group is killed, which ends the write.
+    let exit_code = match writer {
+        Some(writer) if !killed => {
+            while !writer.is_finished() && start.elapsed() < timeout {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            if writer.is_finished() {
+                exit_code
+            } else {
+                kill_and_reap(&mut child);
+                -1
+            }
+        }
+        _ => exit_code,
     };
 
     let stdout = String::from_utf8_lossy(&stdout_handle.join().unwrap_or_default()).to_string();
@@ -165,6 +188,107 @@ fn run_full(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_that_never_reads_stdin_is_killed_at_the_timeout() {
+        // Far more than a pipe buffer holds, so a write made before the
+        // timeout starts would block forever on a child that never reads.
+        let input = "x".repeat(4 * 1024 * 1024);
+        let start = Instant::now();
+        let r = run_full(
+            "sleep",
+            &["30"],
+            Duration::from_millis(500),
+            &[],
+            Some(&input),
+        );
+        assert_eq!(r.exit_code, -1);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "took {:?}",
+            start.elapsed()
+        );
+    }
+
+    /// A child that ends at once through `exit`, leaving a background process
+    /// holding its stdin, which starts reading after `delay` (or never, for
+    /// `None`). Stdin is passed on through fd 3 because dash, the `sh` of
+    /// Debian and Ubuntu, gives a background job /dev/null as its stdin.
+    fn handoff(delay: Option<&str>, exit: &str) -> String {
+        let reader = match delay {
+            Some(d) => format!("(sleep {d}; cat >/dev/null)"),
+            None => "sleep 30".to_string(),
+        };
+        format!("exec 3<&0; {reader} <&3 3<&- >/dev/null 2>&1 & exec 3<&-; {exit}")
+    }
+
+    /// The POSIX shells on this machine that the handoff tests run under.
+    fn shells() -> Vec<&'static str> {
+        ["sh", "/bin/dash"]
+            .into_iter()
+            .filter(|s| !s.starts_with('/') || std::path::Path::new(s).exists())
+            .collect()
+    }
+
+    #[test]
+    fn a_probe_ends_only_once_its_stdin_is_written() {
+        // Far more than a pipe buffer holds, so the write outlasts the parent.
+        let input = "z".repeat(1024 * 1024);
+        // A child that exits normally, and one that a signal of its own ends.
+        for (exit, code) in [("exit 0", 0), ("kill -TERM $$", -1)] {
+            for shell in shells() {
+                let start = Instant::now();
+                let script = handoff(Some("0.4"), exit);
+                let r = run_full(
+                    shell,
+                    &["-c", &script],
+                    Duration::from_secs(10),
+                    &[],
+                    Some(&input),
+                );
+                assert_eq!(r.exit_code, code, "{shell}: {exit}");
+                assert!(
+                    start.elapsed() >= Duration::from_millis(300),
+                    "{shell}: {exit}: returned before the input was read: {:?}",
+                    start.elapsed()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unread_stdin_after_the_child_exits_times_the_probe_out() {
+        let input = "z".repeat(1024 * 1024);
+        for shell in shells() {
+            let start = Instant::now();
+            let script = handoff(None, "exit 0");
+            let r = run_full(
+                shell,
+                &["-c", &script],
+                Duration::from_millis(500),
+                &[],
+                Some(&input),
+            );
+            assert_eq!(r.exit_code, -1, "{shell}");
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed >= Duration::from_millis(450),
+                "{shell}: ended early: {elapsed:?}"
+            );
+            assert!(
+                elapsed < Duration::from_secs(10),
+                "{shell}: took {elapsed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stdin_reaches_a_child_that_reads_it() {
+        let input = "y".repeat(1024 * 1024);
+        let r = run_full("wc", &["-c"], Duration::from_secs(10), &[], Some(&input));
+        assert_eq!(r.exit_code, 0);
+        assert_eq!(r.stdout.trim(), "1048576");
+    }
 
     #[test]
     fn run_echo() {
