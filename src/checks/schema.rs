@@ -74,23 +74,21 @@ pub fn check(ctx: &CheckContext) -> PrincipleScore {
             CheckResult::fail("Global args declared")
         });
 
-        // Check 7: Error kinds expose exit codes. The published schema makes
-        // exit_code optional per kind (a passthrough kind like a remote job's
-        // own exit code legitimately omits it), so the check verifies the
-        // tool adopted the feature, not 100% coverage. Partial coverage
-        // passes with the ratio in the detail.
+        // Check 7: every error kind carries exactly one exit-code contract:
+        // a fixed exit_code from 1 to 255, or exit_code_passthrough: true for
+        // a kind that relays another process's code.
         checks.push(match exit_code_coverage(s) {
             ExitCodeCoverage::Full => CheckResult::pass("Exit codes on error kinds"),
             ExitCodeCoverage::NoErrors => {
                 CheckResult::fail_with("Exit codes on error kinds", "no error kinds declared")
             }
-            ExitCodeCoverage::None { total } => CheckResult::fail_with(
+            ExitCodeCoverage::Invalid { kinds, total } => CheckResult::fail_with(
                 "Exit codes on error kinds",
-                &format!("none of {total} error kinds declare exit_code"),
-            ),
-            ExitCodeCoverage::Partial { declared, total } => CheckResult::pass_with(
-                "Exit codes on error kinds",
-                &format!("{declared} of {total} error kinds declare exit_code"),
+                &format!(
+                    "{} of {total} error kinds lack exactly one of exit_code (1 to 255) or exit_code_passthrough: true: {}",
+                    kinds.len(),
+                    kinds.join(", ")
+                ),
             ),
         });
 
@@ -146,11 +144,15 @@ fn validate_against_clispec_v0_3(instance: &serde_json::Value) -> Result<(), Str
     }
 }
 
+#[derive(Debug, PartialEq)]
 enum ExitCodeCoverage {
     Full,
     NoErrors,
-    None { total: u32 },
-    Partial { declared: u32, total: u32 },
+    /// The kinds without exactly one valid contract, out of `total`.
+    Invalid {
+        kinds: Vec<String>,
+        total: usize,
+    },
 }
 
 fn exit_code_coverage(schema: &serde_json::Value) -> ExitCodeCoverage {
@@ -160,20 +162,40 @@ fn exit_code_coverage(schema: &serde_json::Value) -> ExitCodeCoverage {
     if errors.is_empty() {
         return ExitCodeCoverage::NoErrors;
     }
-    let total = errors.len() as u32;
-    let declared = errors
+    let kinds: Vec<String> = errors
         .iter()
-        .filter(|e| {
-            e.get("exit_code").is_some_and(|c| c.is_i64() || c.is_u64())
-                || e.get("exit_code_passthrough").and_then(|v| v.as_bool()) == Some(true)
+        .enumerate()
+        .filter(|(_, e)| !has_one_exit_contract(e))
+        .map(|(i, e)| {
+            e.get("kind")
+                .and_then(|k| k.as_str())
+                .map_or_else(|| format!("errors[{i}]"), str::to_string)
         })
-        .count() as u32;
-    if declared == total {
+        .collect();
+    if kinds.is_empty() {
         ExitCodeCoverage::Full
-    } else if declared == 0 {
-        ExitCodeCoverage::None { total }
     } else {
-        ExitCodeCoverage::Partial { declared, total }
+        ExitCodeCoverage::Invalid {
+            kinds,
+            total: errors.len(),
+        }
+    }
+}
+
+/// Whether an error kind declares exactly one of a fixed exit code in 1..=255
+/// and `exit_code_passthrough: true`. An `exit_code` key of any value counts
+/// as a declaration, so an out-of-range code next to passthrough is two. A
+/// code is read as JSON Schema reads an integer, so `3.0` is the code 3.
+fn has_one_exit_contract(error: &serde_json::Value) -> bool {
+    let code = error.get("exit_code");
+    let fixed = code
+        .and_then(|c| c.as_f64())
+        .is_some_and(|c| c.fract() == 0.0 && (1.0..=255.0).contains(&c));
+    let passthrough = error.get("exit_code_passthrough").and_then(|v| v.as_bool()) == Some(true);
+    match (code.is_some(), passthrough) {
+        (true, false) => fixed,
+        (false, true) => true,
+        _ => false,
     }
 }
 
@@ -304,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn exit_code_coverage_full_partial_none() {
+    fn exit_code_coverage_requires_one_valid_contract_per_kind() {
         let full = serde_json::json!({"errors": [
             {"kind": "auth", "exit_code": 3},
             {"kind": "not_found", "exit_code": 4}
@@ -320,28 +342,65 @@ mod tests {
             ExitCodeCoverage::Full
         ));
 
-        // The helper still reports partial legacy documents clearly even
-        // though v0.3 validation rejects them before this check is scored.
-        let partial = serde_json::json!({"errors": [
-            {"kind": "auth", "exit_code": 3},
-            {"kind": "job_failed"}
+        let invalid = |kinds: &[&str], total| ExitCodeCoverage::Invalid {
+            kinds: kinds.iter().map(|k| k.to_string()).collect(),
+            total,
+        };
+
+        // A passthrough kind does not stand in for a kind with no contract.
+        let missing = serde_json::json!({"errors": [
+            {"kind": "job_failed", "exit_code_passthrough": true},
+            {"kind": "usage"}
         ]});
-        assert!(matches!(
-            exit_code_coverage(&partial),
-            ExitCodeCoverage::Partial {
-                declared: 1,
-                total: 2
-            }
-        ));
+        assert_eq!(exit_code_coverage(&missing), invalid(&["usage"], 2));
+
+        // Both contracts on one kind is not one contract.
+        let both = serde_json::json!({"errors": [
+            {"kind": "job_failed", "exit_code": 17, "exit_code_passthrough": true}
+        ]});
+        assert_eq!(exit_code_coverage(&both), invalid(&["job_failed"], 1));
+
+        // A fixed code must be a failure code a process can exit with.
+        let out_of_range = serde_json::json!({"errors": [
+            {"kind": "zero", "exit_code": 0},
+            {"kind": "big", "exit_code": 256},
+            {"kind": "negative", "exit_code": -1},
+            {"kind": "text", "exit_code": "2"},
+            {"kind": "edge", "exit_code": 255},
+            {"kind": "off", "exit_code": 1, "exit_code_passthrough": false},
+            {"kind": "fraction", "exit_code": 2.5},
+            {"kind": "big_integral", "exit_code": 256.0}
+        ]});
+        assert_eq!(
+            exit_code_coverage(&out_of_range),
+            invalid(
+                &[
+                    "zero",
+                    "big",
+                    "negative",
+                    "text",
+                    "fraction",
+                    "big_integral"
+                ],
+                8
+            )
+        );
+
+        // An integral number is an integer to JSON Schema, so it is a code.
+        let integral = serde_json::from_str::<serde_json::Value>(
+            r#"{"errors": [{"kind": "usage", "exit_code": 2}, {"kind": "auth", "exit_code": 3.0}]}"#,
+        )
+        .unwrap();
+        assert_eq!(exit_code_coverage(&integral), ExitCodeCoverage::Full);
 
         let none_declared = serde_json::json!({"errors": [
             {"kind": "auth"},
             {"kind": "not_found"}
         ]});
-        assert!(matches!(
+        assert_eq!(
             exit_code_coverage(&none_declared),
-            ExitCodeCoverage::None { total: 2 }
-        ));
+            invalid(&["auth", "not_found"], 2)
+        );
 
         let none = serde_json::json!({"name": "mytool"});
         assert!(matches!(
