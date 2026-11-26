@@ -46,7 +46,7 @@
           "minLength": 1
         },
         "ci_env_vars": {
-          "description": "Environment variables whose enabled presence makes the tool select output.ci. Required with ci so consumers and conformance tools can reproduce the selection.",
+          "description": "Environment variables the tool recognizes as CI markers. A marker is active when its variable is set to a non-empty value other than `0` or `false` (case-insensitive), and any one active marker selects output.ci. Required with ci so consumers and conformance tools can reproduce the selection.",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,

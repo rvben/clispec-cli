@@ -48,10 +48,14 @@ fn auto_is_json(tty: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> 
         .any(|key| var(key).is_some_and(|value| marker_active(&value)))
 }
 
-/// A CI marker is active when set to a non-empty value other than `0` or
-/// `false` (case-insensitive).
 fn marker_active(value: &std::ffi::OsStr) -> bool {
-    let value = value.to_string_lossy();
+    ci_marker_active(&value.to_string_lossy())
+}
+
+/// A CI marker is active when set to a non-empty value other than `0` or
+/// `false` (case-insensitive), the rule `output.ci_env_vars` defines. The
+/// scorer reads a scored tool's markers by the same rule.
+pub fn ci_marker_active(value: &str) -> bool {
     !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
 }
 

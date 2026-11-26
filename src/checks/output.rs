@@ -230,7 +230,7 @@ fn declared_unflagged_default_with(
         .into_iter()
         .flatten()
         .filter_map(|v| v.as_str())
-        .any(|name| getenv(name).is_some_and(|value| env_enabled(&value)));
+        .any(|name| getenv(name).is_some_and(|value| crate::ci_marker_active(&value)));
     if in_declared_ci {
         let ci = output
             .and_then(|o| o.get("ci"))
@@ -245,13 +245,6 @@ fn declared_unflagged_default_with(
         .and_then(|v| v.as_str())
         .map(str::to_string);
     ("piped", piped)
-}
-
-fn env_enabled(value: &str) -> bool {
-    !matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "" | "0" | "false" | "no" | "off"
-    )
 }
 
 /// Whether a format name is human-readable (non-structured).
@@ -346,11 +339,22 @@ mod tests {
     }
 
     #[test]
-    fn ci_marker_values_use_falsey_semantics() {
-        assert!(env_enabled("true"));
-        assert!(env_enabled("1"));
-        for value in ["", "0", "false", "NO", "off"] {
-            assert!(!env_enabled(value));
+    fn a_declared_ci_marker_is_read_by_the_schema_rule() {
+        let ctx = ctx_with(serde_json::json!({
+            "output": {"piped": "json", "ci": "table", "ci_env_vars": ["TEST_CI"]}
+        }));
+        let with = |value: &'static str| {
+            declared_unflagged_default_with(&ctx, move |name| {
+                (name == "TEST_CI").then(|| value.into())
+            })
+            .0
+        };
+        // Any non-empty value other than `0` or `false` marks CI.
+        for active in ["true", "1", "local", "no", "off", " "] {
+            assert_eq!(with(active), "ci", "TEST_CI={active:?}");
+        }
+        for inactive in ["", "0", "false", "FALSE"] {
+            assert_eq!(with(inactive), "piped", "TEST_CI={inactive:?}");
         }
     }
 
