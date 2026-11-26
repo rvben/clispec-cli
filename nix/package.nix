@@ -52,7 +52,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
   '';
 
   meta = {
-    inherit (manifest.package) description homepage;
+    inherit (manifest.package) description;
+    homepage = manifest.package.repository;
     license = lib.licenses.mit;
     mainProgram = "clispec";
     platforms = [
