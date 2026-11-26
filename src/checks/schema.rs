@@ -318,6 +318,19 @@ mod tests {
     }
 
     #[test]
+    fn a_ci_default_without_its_markers_validates() {
+        // v0.3.0 accepted `output.ci` as an extension property, so a document
+        // that declares it without `ci_env_vars` stays valid.
+        let mut doc = minimal_valid();
+        doc["output"] = serde_json::json!({"piped": "text", "ci": "text"});
+        validate_against_clispec_v0_3(&doc).expect("ci without markers should validate");
+        doc["output"]["ci_env_vars"] = serde_json::json!(["CI"]);
+        validate_against_clispec_v0_3(&doc).expect("ci with markers should validate");
+        doc["output"]["ci_env_vars"] = serde_json::json!([]);
+        validate_against_clispec_v0_3(&doc).expect_err("an empty marker list should fail");
+    }
+
+    #[test]
     fn additional_properties_are_permitted() {
         let mut doc = minimal_valid();
         doc["commands"][0]["x_custom"] = serde_json::json!("anything");

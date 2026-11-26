@@ -28,7 +28,6 @@
       "description": "How the tool's default (unflagged) output behaves, so a consumer knows whether it must request structured output. `piped` is the format emitted when stdout is not a TTY and no explicit format flag is given. If the tool recognizes that it is running in CI, `ci` overrides the TTY/piped default; an explicit format flag always overrides every default.",
       "type": "object",
       "required": ["piped"],
-      "dependentRequired": { "ci": ["ci_env_vars"] },
       "properties": {
         "tty": {
           "description": "Default format on a TTY (usually \"text\").",
@@ -46,7 +45,7 @@
           "minLength": 1
         },
         "ci_env_vars": {
-          "description": "Environment variables the tool recognizes as CI markers. A marker is active when its variable is set to a non-empty value other than `0` or `false` (case-insensitive), and any one active marker selects output.ci. Required with ci so consumers and conformance tools can reproduce the selection.",
+          "description": "Environment variables the tool recognizes as CI markers. A marker is active when its variable is set to a non-empty value other than `0` or `false` (case-insensitive), and any one active marker selects output.ci. Declaring them with ci lets consumers and conformance tools reproduce the selection; without them, no environment is known to select output.ci.",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
