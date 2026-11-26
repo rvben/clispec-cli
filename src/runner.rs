@@ -9,6 +9,11 @@ pub struct RunResult {
     pub stdout: String,
     pub stderr: String,
     pub exit_code: i32,
+    /// The probe was given stdin and the timeout ended it. The timeout
+    /// covers writing that input, so a tool that takes its input slowly can
+    /// run out of time it would have had after the write, and such a probe
+    /// shows nothing about the tool.
+    pub timed_out_with_input: bool,
 }
 
 /// Safety ceiling for a single probe. Generous on purpose: it exists only to
@@ -95,6 +100,7 @@ fn run_full(
                 stdout: String::new(),
                 stderr: format!("Failed to execute {binary}: {e}"),
                 exit_code: -1,
+                timed_out_with_input: false,
             };
         }
     };
@@ -137,11 +143,14 @@ fn run_full(
     });
     // The exit code, and whether the scorer ended the child itself: a child
     // killed by a signal of its own also reports -1, but finished on its own.
+    let had_input = writer.is_some();
+    let mut timed_out = false;
     let (exit_code, killed) = loop {
         match child.try_wait() {
             Ok(Some(status)) => break (status.code().unwrap_or(-1), false),
             Ok(None) => {
                 if start.elapsed() >= timeout {
+                    timed_out = true;
                     kill_and_reap(&mut child);
                     break (-1, true);
                 }
@@ -168,6 +177,7 @@ fn run_full(
             if writer.is_finished() {
                 exit_code
             } else {
+                timed_out = true;
                 kill_and_reap(&mut child);
                 -1
             }
@@ -182,6 +192,7 @@ fn run_full(
         stdout,
         stderr,
         exit_code,
+        timed_out_with_input: had_input && timed_out,
     }
 }
 
@@ -203,6 +214,7 @@ mod tests {
             Some(&input),
         );
         assert_eq!(r.exit_code, -1);
+        assert!(r.timed_out_with_input);
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "took {:?}",
@@ -247,6 +259,7 @@ mod tests {
                     Some(&input),
                 );
                 assert_eq!(r.exit_code, code, "{shell}: {exit}");
+                assert!(!r.timed_out_with_input, "{shell}: {exit}");
                 assert!(
                     start.elapsed() >= Duration::from_millis(300),
                     "{shell}: {exit}: returned before the input was read: {:?}",
@@ -270,6 +283,7 @@ mod tests {
                 Some(&input),
             );
             assert_eq!(r.exit_code, -1, "{shell}");
+            assert!(r.timed_out_with_input, "{shell}");
             let elapsed = start.elapsed();
             assert!(
                 elapsed >= Duration::from_millis(450),
@@ -283,10 +297,27 @@ mod tests {
     }
 
     #[test]
+    fn a_child_that_times_out_after_reading_its_input_timed_out_with_input() {
+        // The whole input is written at once, and the child still runs out
+        // of time: part of that time went to the write, so the timeout says
+        // nothing certain about the tool.
+        let r = run_full(
+            "sh",
+            &["-c", "cat >/dev/null; sleep 5; echo done"],
+            Duration::from_millis(300),
+            &[],
+            Some("small input"),
+        );
+        assert_eq!(r.exit_code, -1);
+        assert!(r.timed_out_with_input);
+    }
+
+    #[test]
     fn stdin_reaches_a_child_that_reads_it() {
         let input = "y".repeat(1024 * 1024);
         let r = run_full("wc", &["-c"], Duration::from_secs(10), &[], Some(&input));
         assert_eq!(r.exit_code, 0);
+        assert!(!r.timed_out_with_input);
         assert_eq!(r.stdout.trim(), "1048576");
     }
 
@@ -332,6 +363,7 @@ mod tests {
             &["-c", "sleep 5; echo done"],
             Duration::from_millis(300),
         );
+        assert!(!result.timed_out_with_input);
         let elapsed = start.elapsed();
         assert!(
             elapsed < Duration::from_secs(3),

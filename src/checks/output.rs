@@ -1,7 +1,7 @@
 use crate::help;
 use crate::runner;
 
-use super::{CheckContext, CheckResult, PrincipleScore};
+use super::{CheckContext, CheckResult, FormatWalk, PrincipleScore, no_verdict};
 
 pub fn check(ctx: &CheckContext) -> PrincipleScore {
     let help_info = help::parse_help(&ctx.help_text);
@@ -15,6 +15,9 @@ pub fn check(ctx: &CheckContext) -> PrincipleScore {
     // How to invoke the representative command (its declared `example`, or the
     // discovered subcommand name as a fallback), plus any stdin it wants.
     let probe = ctx.probe();
+    // A command the schema declares state-changing is never run; the checks
+    // that would run it are skipped with the reason.
+    let refused = ctx.refusal();
 
     let sub_help_info = super::subcommand_help_info(ctx);
 
@@ -38,37 +41,32 @@ pub fn check(ctx: &CheckContext) -> PrincipleScore {
 
     // Check 2: Valid JSON output
     // Try multiple flag conventions to find one that works
-    if !ctx.subcommand.is_empty() {
+    if let Some(reason) = &refused {
+        checks.push(CheckResult::skip("Valid JSON output", reason));
+    } else if !ctx.subcommand.is_empty() {
         let json_flags: &[&[&str]] = &[
             &["--json"],
             &["-o", "json"],
             &["--output", "json"],
             &["--format", "json"],
         ];
-        let mut found_valid = false;
-        for flags in json_flags {
-            for args in probe_args_with_flag(probe.args.as_slice(), flags) {
-                let result = runner::run_with_stdin(
-                    &ctx.binary,
-                    &args,
-                    probe.stdin.as_deref(),
-                    runner::PROBE_TIMEOUT,
-                );
-                if ok_exit(result.exit_code)
-                    && serde_json::from_str::<serde_json::Value>(&result.stdout).is_ok()
-                {
-                    found_valid = true;
-                    break;
-                }
+        let walk = ctx.walk_format_probes(&probe, json_flags, |args| {
+            let result = runner::run_with_stdin(
+                &ctx.binary,
+                args,
+                probe.stdin.as_deref(),
+                runner::PROBE_TIMEOUT,
+            );
+            if let Some(reason) = no_verdict(&result, args) {
+                return Err(reason);
             }
-            if found_valid {
-                break;
-            }
-        }
-        checks.push(if found_valid {
-            CheckResult::pass("Valid JSON output")
-        } else {
-            CheckResult::fail("Valid JSON output")
+            Ok(ok_exit(result.exit_code)
+                && serde_json::from_str::<serde_json::Value>(&result.stdout).is_ok())
+        });
+        checks.push(match walk {
+            FormatWalk::Accepted => CheckResult::pass("Valid JSON output"),
+            FormatWalk::Stopped(reason) => CheckResult::skip("Valid JSON output", &reason),
+            FormatWalk::Exhausted => CheckResult::fail("Valid JSON output"),
         });
     } else {
         checks.push(CheckResult::fail_with(
@@ -83,7 +81,9 @@ pub fn check(ctx: &CheckContext) -> PrincipleScore {
     // discoverable rather than a surprise. Undeclared human output, or a declared
     // structured default the tool does not actually emit, fails.
     const CHECK_3: &str = "Structured or declared piped output";
-    if !ctx.subcommand.is_empty() {
+    if let Some(reason) = &refused {
+        checks.push(CheckResult::skip(CHECK_3, reason));
+    } else if !ctx.subcommand.is_empty() {
         let args: Vec<&str> = probe.args.iter().map(|s| s.as_str()).collect();
         let result = runner::run_with_stdin(
             &ctx.binary,
@@ -93,7 +93,9 @@ pub fn check(ctx: &CheckContext) -> PrincipleScore {
         );
         let auto_structured = serde_json::from_str::<serde_json::Value>(&result.stdout).is_ok();
         let (default_source, piped_default) = declared_unflagged_default(ctx);
-        checks.push(if auto_structured {
+        checks.push(if let Some(reason) = no_verdict(&result, &args) {
+            CheckResult::skip(CHECK_3, &reason)
+        } else if auto_structured {
             CheckResult::pass_with(CHECK_3, "structured by default when piped")
         } else if piped_default.as_deref().is_some_and(is_human_format) {
             CheckResult::pass_with(
@@ -137,7 +139,9 @@ pub fn check(ctx: &CheckContext) -> PrincipleScore {
     // (stdout is piped here, so an explicit human format must still produce
     // non-JSON output). Tools name their human format "text" or "table";
     // probe both vocabularies.
-    if !ctx.subcommand.is_empty() {
+    if let Some(reason) = &refused {
+        checks.push(CheckResult::skip("Explicit format wins", reason));
+    } else if !ctx.subcommand.is_empty() {
         let text_flags: &[&[&str]] = &[
             &["-o", "text"],
             &["--output", "text"],
@@ -152,41 +156,36 @@ pub fn check(ctx: &CheckContext) -> PrincipleScore {
             &["--output", "raw"],
             &["--format", "raw"],
         ];
-        let mut honored = false;
         let mut attempts = Vec::new();
-        for flags in text_flags {
-            for args in probe_args_with_flag(probe.args.as_slice(), flags) {
-                let result = runner::run_with_stdin(
-                    &ctx.binary,
-                    &args,
-                    probe.stdin.as_deref(),
-                    runner::PROBE_TIMEOUT,
-                );
-                attempts.push(format!(
-                    "{}: exit {}, stdout={:?}, stderr={:?}",
-                    args.join(" "),
-                    result.exit_code,
-                    result.stdout.trim(),
-                    result.stderr.trim()
-                ));
-                // Non-empty stdout required: a tool that treats -o as an output
-                // filename exits 0 with empty stdout and must not pass.
-                if ok_exit(result.exit_code)
-                    && !result.stdout.trim().is_empty()
-                    && serde_json::from_str::<serde_json::Value>(&result.stdout).is_err()
-                {
-                    honored = true;
-                    break;
-                }
+        let walk = ctx.walk_format_probes(&probe, text_flags, |args| {
+            let result = runner::run_with_stdin(
+                &ctx.binary,
+                args,
+                probe.stdin.as_deref(),
+                runner::PROBE_TIMEOUT,
+            );
+            attempts.push(format!(
+                "{}: exit {}, stdout={:?}, stderr={:?}",
+                args.join(" "),
+                result.exit_code,
+                result.stdout.trim(),
+                result.stderr.trim()
+            ));
+            if let Some(reason) = no_verdict(&result, args) {
+                return Err(reason);
             }
-            if honored {
-                break;
+            // Non-empty stdout required: a tool that treats -o as an output
+            // filename exits 0 with empty stdout and must not pass.
+            Ok(ok_exit(result.exit_code)
+                && !result.stdout.trim().is_empty()
+                && serde_json::from_str::<serde_json::Value>(&result.stdout).is_err())
+        });
+        checks.push(match walk {
+            FormatWalk::Accepted => CheckResult::pass("Explicit format wins"),
+            FormatWalk::Stopped(reason) => CheckResult::skip("Explicit format wins", &reason),
+            FormatWalk::Exhausted => {
+                CheckResult::fail_with("Explicit format wins", &attempts.join("; "))
             }
-        }
-        checks.push(if honored {
-            CheckResult::pass("Explicit format wins")
-        } else {
-            CheckResult::fail_with("Explicit format wins", &attempts.join("; "))
         });
     } else {
         checks.push(CheckResult::fail_with(
@@ -196,17 +195,6 @@ pub fn check(ctx: &CheckContext) -> PrincipleScore {
     }
 
     PrincipleScore::new("Structured Output", checks, 5)
-}
-
-/// Probe both common flag positions. Global options often must precede the
-/// command path, while command-local options conventionally follow it.
-fn probe_args_with_flag<'a>(base: &'a [String], flag: &'a [&'a str]) -> [Vec<&'a str>; 2] {
-    let base: Vec<&str> = base.iter().map(String::as_str).collect();
-    let mut appended = base.clone();
-    appended.extend_from_slice(flag);
-    let mut prepended = flag.to_vec();
-    prepended.extend_from_slice(&base);
-    [appended, prepended]
 }
 
 /// Exit codes the schema's `outcomes` array declares as data states.

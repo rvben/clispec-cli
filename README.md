@@ -67,6 +67,13 @@ clispec score proxctl vm list    # specify subcommand to test
 clispec score proxctl --json     # machine-readable output
 ```
 
+Scoring runs the tool: its `--help`, its `schema`, and one representative
+command, either the one you name or one it picks. It never runs a command whose
+schema entry declares that it changes state (an `effects` of `idempotent` or
+`non_idempotent`, or the older `mutating: true`), including one that a command's
+example arguments would reach. The checks that would run such a command are
+reported as skipped and left out of the score.
+
 ## License
 
 MIT

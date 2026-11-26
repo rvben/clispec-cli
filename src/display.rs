@@ -36,7 +36,19 @@ pub fn print_score(score: &Score, as_json: bool) {
         );
 
         for check in &p.checks {
-            if check.passed {
+            if check.skipped {
+                // A skipped check carries no points either way; show why
+                // the scorer did not run it.
+                println!(
+                    "    {} {} {}",
+                    paint("\u{25cb}".to_string(), |s| s.dimmed().to_string()),
+                    paint(check.name.to_string(), |s| s.dimmed().to_string()),
+                    paint(
+                        format!("({})", check.detail.as_deref().unwrap_or("skipped")),
+                        |s| s.dimmed().to_string()
+                    )
+                );
+            } else if check.passed {
                 println!(
                     "    {} {}",
                     paint("\u{2713}".to_string(), |s| s.green().to_string()),
@@ -60,20 +72,7 @@ pub fn print_score(score: &Score, as_json: bool) {
         println!();
     }
 
-    // Summarize which conformance checklist items are not yet satisfied,
-    // in checklist order, so the score points back at spec text.
-    let failing: Vec<&str> = score
-        .principles
-        .iter()
-        .flat_map(|p| &p.checks)
-        .filter(|c| !c.passed)
-        .filter_map(|c| c.checklist)
-        .collect();
-    let unsatisfied: Vec<(&str, &str)> = crate::checks::CHECKLIST_ITEMS
-        .iter()
-        .filter(|(id, _)| failing.contains(id))
-        .copied()
-        .collect();
+    let unsatisfied = unsatisfied_items(score);
     if !unsatisfied.is_empty() {
         println!(
             "  {}",
@@ -101,8 +100,35 @@ pub fn print_score(score: &Score, as_json: bool) {
             |s| s.bold().to_string()
         )
     );
+    if score.skipped > 0 {
+        println!(
+            "  {} skipped, each for the reason shown; the score counts only the checks that ran",
+            match score.skipped {
+                1 => "1 check".to_string(),
+                n => format!("{n} checks"),
+            }
+        );
+    }
     println!("  Spec: https://clispec.dev/#conformance");
     println!();
+}
+
+/// The conformance checklist items a check that ran failed, in checklist
+/// order, so the score points back at spec text. A skipped check says nothing
+/// about the tool, so it lists no item.
+fn unsatisfied_items(score: &Score) -> Vec<(&'static str, &'static str)> {
+    let failing: Vec<&str> = score
+        .principles
+        .iter()
+        .flat_map(|p| &p.checks)
+        .filter(|c| !c.passed && !c.skipped)
+        .filter_map(|c| c.checklist)
+        .collect();
+    crate::checks::CHECKLIST_ITEMS
+        .iter()
+        .filter(|(id, _)| failing.contains(id))
+        .copied()
+        .collect()
 }
 
 fn render_bar(score: u32, max: u32) -> String {
@@ -114,4 +140,52 @@ fn render_bar(score: u32, max: u32) -> String {
     };
     let empty = width - filled;
     format!("{}{}", "\u{2588}".repeat(filled), "\u{2591}".repeat(empty))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checks::{CheckResult, PrincipleScore};
+
+    fn score_of(checks: Vec<CheckResult>) -> Score {
+        let max = checks.len() as u32;
+        Score {
+            tool: "tool".to_string(),
+            path: "tool".to_string(),
+            score: 0,
+            max: 0,
+            percentage: 0,
+            skipped: 0,
+            grade: String::new(),
+            principles: vec![PrincipleScore::new("p", checks, max)],
+        }
+    }
+
+    #[test]
+    fn a_skipped_check_lists_no_unsatisfied_item() {
+        let score = score_of(vec![
+            CheckResult::skip("Valid JSON output", "not run"),
+            CheckResult::skip("Clean stdout when piped", "not run"),
+            CheckResult::fail("Structured errors"),
+        ]);
+        assert_eq!(
+            unsatisfied_items(&score)
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            ["error-envelope"]
+        );
+        // Control: the same checks failing list their items.
+        let score = score_of(vec![
+            CheckResult::fail("Valid JSON output"),
+            CheckResult::fail("Clean stdout when piped"),
+        ]);
+        assert_eq!(
+            unsatisfied_items(&score)
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            ["structured-output", "stream-separation"]
+        );
+    }
 }
