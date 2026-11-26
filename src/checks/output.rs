@@ -105,6 +105,13 @@ pub fn check(ctx: &CheckContext) -> PrincipleScore {
                     piped_default.unwrap()
                 ),
             )
+        } else if let Some(format) = piped_default.as_deref().filter(|f| *f != "json") {
+            // A declared format the scorer cannot parse (yaml, toml) is taken
+            // as declared, like a human one.
+            CheckResult::pass_with(
+                CHECK_3,
+                &format!("declared default (output.{default_source} = {format}), not parsed"),
+            )
         } else if let Some(format) = piped_default {
             CheckResult::fail_with(
                 CHECK_3,
@@ -356,6 +363,37 @@ mod tests {
         for inactive in ["", "0", "false", "FALSE"] {
             assert_eq!(with(inactive), "piped", "TEST_CI={inactive:?}");
         }
+    }
+
+    /// Check 3's verdict for a tool that prints `stdout` under `schema`.
+    fn check_3_on(stdout: &str, schema: serde_json::Value) -> CheckResult {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("clispec-check3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join(format!("tool-{}", stdout.len()));
+        std::fs::write(&tool, format!("#!/bin/sh\nprintf '%s\\n' '{stdout}'\n")).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = CheckContext {
+            binary: tool.display().to_string(),
+            subcommand: vec!["status".to_string()],
+            ..ctx_with(schema)
+        };
+        let result = check(&ctx)
+            .checks
+            .into_iter()
+            .find(|c| c.name == "Structured or declared piped output")
+            .unwrap();
+        let _ = std::fs::remove_file(&tool);
+        result
+    }
+
+    #[test]
+    fn a_declared_format_the_scorer_cannot_parse_is_taken_as_declared() {
+        let schema = |piped: &str| serde_json::json!({"output": {"piped": piped}, "commands": [{"name": "status", "effects": "read_only"}]});
+        assert!(check_3_on("healthy = true", schema("toml")).passed);
+        // Controls: a declared JSON default is parsed, and so is the output.
+        assert!(!check_3_on("healthy = true", schema("json")).passed);
+        assert!(check_3_on("{}", schema("json")).passed);
     }
 
     #[test]
