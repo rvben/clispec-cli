@@ -91,39 +91,11 @@ pub fn check(ctx: &CheckContext) -> PrincipleScore {
             probe.stdin.as_deref(),
             runner::PROBE_TIMEOUT,
         );
-        let auto_structured = serde_json::from_str::<serde_json::Value>(&result.stdout).is_ok();
-        let (default_source, piped_default) = declared_unflagged_default(ctx);
+        let structured = serde_json::from_str::<serde_json::Value>(&result.stdout).is_ok();
         checks.push(if let Some(reason) = no_verdict(&result, &args) {
             CheckResult::skip(CHECK_3, &reason)
-        } else if auto_structured {
-            CheckResult::pass_with(CHECK_3, "structured by default when piped")
-        } else if piped_default.as_deref().is_some_and(is_human_format) {
-            CheckResult::pass_with(
-                CHECK_3,
-                &format!(
-                    "declared human default (output.{default_source} = {})",
-                    piped_default.unwrap()
-                ),
-            )
-        } else if let Some(format) = piped_default.as_deref().filter(|f| *f != "json") {
-            // A declared format the scorer cannot parse (yaml, toml) is taken
-            // as declared, like a human one.
-            CheckResult::pass_with(
-                CHECK_3,
-                &format!("declared default (output.{default_source} = {format}), not parsed"),
-            )
-        } else if let Some(format) = piped_default {
-            CheckResult::fail_with(
-                CHECK_3,
-                &format!(
-                    "declares output.{default_source} = {format} but does not emit it in this environment"
-                ),
-            )
         } else {
-            CheckResult::fail_with(
-                CHECK_3,
-                "not structured when piped and no `output` default declared",
-            )
+            check_3_verdict(structured, declared_defaults(ctx))
         });
     } else {
         checks.push(CheckResult::fail_with(CHECK_3, "no subcommand to test"));
@@ -219,18 +191,72 @@ fn declared_outcome_codes(ctx: &CheckContext) -> Vec<i32> {
         .unwrap_or_default()
 }
 
-/// The unflagged default that applies to the scorer's environment. A declared
-/// CI default takes precedence when a conventional CI marker is enabled;
-/// otherwise the scorer's captured stdout means the piped default applies.
-fn declared_unflagged_default(ctx: &CheckContext) -> (&'static str, Option<String>) {
-    declared_unflagged_default_with(ctx, |name| std::env::var(name).ok())
+/// Check 3's verdict on a probe's output, judged by each declared default in
+/// turn: the probe passes if any of them accepts it, and otherwise fails as
+/// the first one judged it.
+fn check_3_verdict(structured: bool, defaults: Vec<(&'static str, Option<String>)>) -> CheckResult {
+    const CHECK_3: &str = "Structured or declared piped output";
+    let judge = |source: &str, default: Option<String>| {
+        if structured {
+            CheckResult::pass_with(CHECK_3, "structured by default when piped")
+        } else if let Some(format) = default.as_deref().filter(|f| is_human_format(f)) {
+            CheckResult::pass_with(
+                CHECK_3,
+                &format!("declared human default (output.{source} = {format})"),
+            )
+        } else if let Some(format) = default
+            .as_deref()
+            .filter(|f| source == "ci" && *f != "json")
+        {
+            // A declared CI format the scorer cannot parse (yaml, toml) is
+            // taken as declared, like a human one. The piped default is
+            // judged as clispec 0.3.0 judged it, which fails such a format.
+            CheckResult::pass_with(
+                CHECK_3,
+                &format!("declared default (output.{source} = {format}), not parsed"),
+            )
+        } else if let Some(format) = default {
+            CheckResult::fail_with(
+                CHECK_3,
+                &format!("declares output.{source} = {format} but does not emit it"),
+            )
+        } else {
+            CheckResult::fail_with(
+                CHECK_3,
+                "not structured when piped and no `output` default declared",
+            )
+        }
+    };
+    let mut verdicts = defaults
+        .into_iter()
+        .map(|(source, default)| judge(source, default));
+    let first = verdicts.next().expect("the piped default is always judged");
+    if first.passed {
+        first
+    } else {
+        verdicts.find(|v| v.passed).unwrap_or(first)
+    }
 }
 
-fn declared_unflagged_default_with(
+/// The declared defaults a probe's output is judged by in the scorer's
+/// environment: the piped default, since the scorer captures stdout, and the
+/// declared CI default as well while a declared CI marker is active. The CI
+/// default only adds a way to pass: a probe may select a format of its own,
+/// which the scorer cannot tell, so it is never held to the CI default alone.
+fn declared_defaults(ctx: &CheckContext) -> Vec<(&'static str, Option<String>)> {
+    declared_defaults_with(ctx, |name| std::env::var(name).ok())
+}
+
+fn declared_defaults_with(
     ctx: &CheckContext,
     getenv: impl Fn(&str) -> Option<String>,
-) -> (&'static str, Option<String>) {
+) -> Vec<(&'static str, Option<String>)> {
     let output = ctx.schema_json.as_ref().and_then(|s| s.get("output"));
+    let piped = output
+        .and_then(|o| o.get("piped"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let mut defaults = vec![("piped", piped)];
     let in_declared_ci = output
         .and_then(|o| o.get("ci_env_vars"))
         .and_then(|v| v.as_array())
@@ -238,20 +264,10 @@ fn declared_unflagged_default_with(
         .flatten()
         .filter_map(|v| v.as_str())
         .any(|name| getenv(name).is_some_and(|value| crate::ci_marker_active(&value)));
-    if in_declared_ci {
-        let ci = output
-            .and_then(|o| o.get("ci"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        if ci.is_some() {
-            return ("ci", ci);
-        }
+    if in_declared_ci && let Some(ci) = output.and_then(|o| o.get("ci")).and_then(|v| v.as_str()) {
+        defaults.push(("ci", Some(ci.to_string())));
     }
-    let piped = output
-        .and_then(|o| o.get("piped"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    ("piped", piped)
+    defaults
 }
 
 /// Whether a format name is human-readable (non-structured).
@@ -313,20 +329,20 @@ mod tests {
     }
 
     #[test]
-    fn declared_unflagged_default_reads_output_field() {
+    fn declared_default_reads_output_field() {
         let ctx = ctx_with(serde_json::json!({"output": {"tty": "text", "piped": "text"}}));
         assert_eq!(
-            declared_unflagged_default_with(&ctx, |_| None),
-            ("piped", Some("text".into()))
+            declared_defaults_with(&ctx, |_| None),
+            vec![("piped", Some("text".into()))]
         );
         assert_eq!(
-            declared_unflagged_default_with(&ctx_with(serde_json::json!({})), |_| None),
-            ("piped", None)
+            declared_defaults_with(&ctx_with(serde_json::json!({})), |_| None),
+            vec![("piped", None)]
         );
     }
 
     #[test]
-    fn declared_ci_default_takes_precedence_in_ci() {
+    fn a_declared_ci_default_is_judged_besides_the_piped_one_in_ci() {
         let ctx = ctx_with(serde_json::json!({
             "output": {
                 "tty": "text", "piped": "json", "ci": "table",
@@ -334,14 +350,12 @@ mod tests {
             }
         }));
         assert_eq!(
-            declared_unflagged_default_with(&ctx, |name| {
-                (name == "GITLAB_CI").then(|| "true".into())
-            }),
-            ("ci", Some("table".into()))
+            declared_defaults_with(&ctx, |name| (name == "GITLAB_CI").then(|| "true".into())),
+            vec![("piped", Some("json".into())), ("ci", Some("table".into()))]
         );
         assert_eq!(
-            declared_unflagged_default_with(&ctx, |_| None),
-            ("piped", Some("json".into()))
+            declared_defaults_with(&ctx, |_| None),
+            vec![("piped", Some("json".into()))]
         );
     }
 
@@ -350,19 +364,73 @@ mod tests {
         let ctx = ctx_with(serde_json::json!({
             "output": {"piped": "json", "ci": "table", "ci_env_vars": ["TEST_CI"]}
         }));
-        let with = |value: &'static str| {
-            declared_unflagged_default_with(&ctx, move |name| {
-                (name == "TEST_CI").then(|| value.into())
-            })
-            .0
+        let judged_in_ci = |value: &'static str| {
+            declared_defaults_with(&ctx, move |name| (name == "TEST_CI").then(|| value.into()))
+                .len()
+                == 2
         };
         // Any non-empty value other than `0` or `false` marks CI.
         for active in ["true", "1", "local", "no", "off", " "] {
-            assert_eq!(with(active), "ci", "TEST_CI={active:?}");
+            assert!(judged_in_ci(active), "TEST_CI={active:?}");
         }
         for inactive in ["", "0", "false", "FALSE"] {
-            assert_eq!(with(inactive), "piped", "TEST_CI={inactive:?}");
+            assert!(!judged_in_ci(inactive), "TEST_CI={inactive:?}");
         }
+    }
+
+    #[test]
+    fn the_ci_default_only_adds_a_way_to_pass_check_3() {
+        let defaults = |piped: Option<&str>, ci: Option<&str>| {
+            let mut d = vec![("piped", piped.map(str::to_string))];
+            if let Some(ci) = ci {
+                d.push(("ci", Some(ci.to_string())));
+            }
+            d
+        };
+        // Text the piped default accepts passes whatever CI declares: the
+        // probe may have selected text itself, or be a stream of records.
+        let v = check_3_verdict(false, defaults(Some("text"), Some("json")));
+        assert!(v.passed, "{:?}", v.detail);
+        assert!(
+            v.detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("output.piped"),
+            "{:?}",
+            v.detail
+        );
+        // Where both accept it, it passes as the piped default judged it.
+        let v = check_3_verdict(false, defaults(Some("text"), Some("table")));
+        assert_eq!(
+            v.detail.as_deref(),
+            Some("declared human default (output.piped = text)")
+        );
+        // Text the CI default accepts passes in CI where the piped one fails.
+        let v = check_3_verdict(false, defaults(Some("json"), Some("text")));
+        assert!(v.passed, "{:?}", v.detail);
+        assert!(
+            v.detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("output.ci"),
+            "{:?}",
+            v.detail
+        );
+        // Controls: outside CI that text fails, as it does when neither
+        // default accepts it, reported as the piped default judged it.
+        let v = check_3_verdict(false, defaults(Some("json"), None));
+        assert!(!v.passed);
+        let v = check_3_verdict(false, defaults(None, Some("json")));
+        assert!(!v.passed);
+        assert!(
+            v.detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("no `output` default"),
+            "{:?}",
+            v.detail
+        );
+        assert!(check_3_verdict(true, defaults(Some("text"), None)).passed);
     }
 
     /// Check 3's verdict for a tool that prints `stdout` under `schema`.
@@ -388,10 +456,25 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_format_the_scorer_cannot_parse_is_taken_as_declared() {
+    fn a_declared_ci_format_the_scorer_cannot_parse_is_taken_as_declared() {
+        let json_or = |ci: &str| {
+            vec![
+                ("piped", Some("json".to_string())),
+                ("ci", Some(ci.to_string())),
+            ]
+        };
+        let v = check_3_verdict(false, json_or("toml"));
+        assert!(v.passed, "{:?}", v.detail);
+        assert_eq!(
+            v.detail.as_deref(),
+            Some("declared default (output.ci = toml), not parsed")
+        );
+        // Controls: a declared JSON CI default must parse.
+        assert!(!check_3_verdict(false, json_or("json")).passed);
+        // The piped default is judged as clispec 0.3.0 judged it: a format
+        // the scorer cannot parse fails, and JSON must parse.
         let schema = |piped: &str| serde_json::json!({"output": {"piped": piped}, "commands": [{"name": "status", "effects": "read_only"}]});
-        assert!(check_3_on("healthy = true", schema("toml")).passed);
-        // Controls: a declared JSON default is parsed, and so is the output.
+        assert!(!check_3_on("healthy = true", schema("toml")).passed);
         assert!(!check_3_on("healthy = true", schema("json")).passed);
         assert!(check_3_on("{}", schema("json")).passed);
     }

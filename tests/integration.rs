@@ -151,3 +151,74 @@ echo "plain text line"
         assert_eq!(check["passed"], true, "stream check should pass: {check}");
     }
 }
+
+/// Check 3 of a tool that prints text unless an argument is `json`, declaring
+/// `output` (with the CI marker `CLISPEC_TEST_CI`), for a `run` command whose
+/// example runs `example_args`, scored with the marker set or not.
+#[cfg(unix)]
+fn ci_check_3(tag: &str, output: &str, example_args: &str, in_ci: bool) -> serde_json::Value {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "schema" ]; then
+  cat <<'JSON'
+{{"clispec":"0.3","name":"fakeci","version":"0.1.0","output":{output},"global_args":[{{"name":"--output","type":"string","enum":["text","json"]}}],"commands":[{{"name":"run","description":"Run the fake tool","effects":"read_only","cardinality":"single","stdout_schema":{{}},"example":{{"args":{example_args}}}}}],"errors":[{{"kind":"usage","exit_code":2,"retryable":false}}]}}
+JSON
+  exit 0
+fi
+for a in "$@"; do
+  if [ "$a" = "json" ]; then echo '{{"ok":true}}'; exit 0; fi
+done
+echo "plain text line"
+"#
+    );
+    let path = std::env::temp_dir().join(format!("clispec-fakeci-{tag}-{}.sh", std::process::id()));
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = clispec();
+    command
+        .args(["score", path.to_str().unwrap(), "run", "--json"])
+        .env_remove("CLISPEC_TEST_CI");
+    if in_ci {
+        command.env("CLISPEC_TEST_CI", "true");
+    }
+    let output = command.output().unwrap();
+    let _ = std::fs::remove_file(&path);
+
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    json["principles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|p| p["checks"].as_array().unwrap())
+        .find(|c| c["name"] == "Structured or declared piped output")
+        .expect("check present")
+        .clone()
+}
+
+/// The declared CI default never fails output the piped default accepts:
+/// an example may select a format itself, in any spelling, and the scorer
+/// judges it as clispec 0.3.0 did.
+#[cfg(unix)]
+#[test]
+fn the_ci_default_never_fails_output_the_piped_default_accepts() {
+    let output = r#"{"tty":"text","piped":"text","ci":"json","ci_env_vars":["CLISPEC_TEST_CI"]}"#;
+    for (tag, example) in [("grouped", r#"["run","-qotext"]"#), ("bare", r#"["run"]"#)] {
+        let check3 = ci_check_3(tag, output, example, true);
+        assert_eq!(check3["passed"], true, "{tag}: {check3}");
+    }
+}
+
+/// In CI, output the declared CI default accepts passes where the piped
+/// default alone would fail it.
+#[cfg(unix)]
+#[test]
+fn a_declared_ci_default_accepts_its_output_in_ci() {
+    let output = r#"{"tty":"text","piped":"json","ci":"text","ci_env_vars":["CLISPEC_TEST_CI"]}"#;
+    let check3 = ci_check_3("ci-on", output, r#"["run"]"#, true);
+    assert_eq!(check3["passed"], true, "{check3}");
+    // Control: without the marker the same text fails the piped default.
+    let check3 = ci_check_3("ci-off", output, r#"["run"]"#, false);
+    assert_eq!(check3["passed"], false, "{check3}");
+}
