@@ -78,7 +78,7 @@ fn walk_commands(cmd: &clap::Command) -> Vec<Value> {
                 }
             }
             if c.get_name() == "score" {
-                entry["example"] = json!({"args": ["echo"]});
+                entry["example"] = json!({"args": ["score", "echo"]});
             }
             entry
         })

@@ -214,8 +214,9 @@ impl CheckContext {
     }
 
     /// Why the probes must not run the representative command, if they must
-    /// not. The probe would reach a command the schema declares changes state
-    /// (see [`state_change_reached`]), its example arguments included; or
+    /// not. The command, or the command line its example runs, would reach a
+    /// command the schema declares changes state (see
+    /// [`state_change_reached`]); or
     /// discovery found nothing to run because every candidate was such a
     /// command or not declared safe beside one. The scorer cannot know what a
     /// state-changing command does with its arguments, so it runs none.
@@ -228,9 +229,14 @@ impl CheckContext {
                     .to_string()
             });
         }
+        // The command itself, and what its example actually runs, which need
+        // not name it.
+        let path: Vec<&str> = self.subcommand.iter().map(String::as_str).collect();
         let probe = self.probe();
         let args: Vec<&str> = probe.args.iter().map(String::as_str).collect();
-        state_change_reached(schema, &args).map(|path| {
+        state_change_reached(schema, &path)
+            .or_else(|| state_change_reached(schema, &args))
+            .map(|path| {
             format!(
                 "skipped: the schema declares that `{path}` changes state, so the scorer does not run it"
             )
@@ -315,18 +321,19 @@ pub fn no_verdict(result: &crate::runner::RunResult, args: &[&str]) -> Option<St
     })
 }
 
-/// The probe a command's declared `example` describes: the command's path,
-/// then the example's arguments, plus its stdin. `None` when the command
+/// The probe a command's declared `example` describes: its arguments as the
+/// whole command line after the binary, the command path included (so global
+/// options may precede the path), plus its stdin. `None` when the command
 /// declares no example.
 pub fn example_probe(schema: &serde_json::Value, subcommand: &[String]) -> Option<Probe> {
     let example = find_schema_command(schema, subcommand)?.get("example")?;
-    let extra_args = example
+    let args = example
         .get("args")
         .and_then(|a| a.as_array())
         .into_iter()
         .flatten()
-        .filter_map(|v| v.as_str().map(String::from));
-    let args = subcommand.iter().cloned().chain(extra_args).collect();
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
     let stdin = example
         .get("stdin")
         .and_then(|s| s.as_str())
@@ -500,7 +507,7 @@ mod tests {
             subcommand: vec!["scan".to_string()],
             help_text: String::new(),
             schema_json: Some(serde_json::json!({
-                "commands": [{"name": "scan", "example": {"args": ["-"], "stdin": "hi"}}]
+                "commands": [{"name": "scan", "example": {"args": ["scan", "-"], "stdin": "hi"}}]
             })),
         };
         let probe = ctx.probe();
@@ -667,7 +674,7 @@ mod tests {
         let (ran, walk) = walk_of(&ctx, JSON_FLAGS, None);
         assert_eq!(walk, FormatWalk::Exhausted);
         assert_eq!(ran.len(), 8, "{ran:?}");
-        assert_eq!(ran[6], "status --format text report --format json");
+        assert_eq!(ran[6], "--format text report --format json");
     }
 
     #[test]
@@ -836,13 +843,14 @@ mod tests {
             serde_json::json!({"commands": [{
                 "name": "deploy", "effects": "non_idempotent",
                 "args": [{"name": "--dry-run", "type": "boolean"}],
+                // The example need not name the command it belongs to.
                 "example": {"args": ["--dry-run", "staging"]}
             }]}),
         );
         // Only its help is read.
         let ran: Vec<&String> = calls
             .iter()
-            .filter(|c| c.contains("deploy") && *c != "deploy --help")
+            .filter(|c| (c.contains("deploy") || c.contains("staging")) && *c != "deploy --help")
             .collect();
         assert!(ran.is_empty(), "ran the deploy: {ran:?}");
         // The checks that would run it are skipped, out of the maximum.
@@ -886,7 +894,7 @@ mod tests {
         let (calls, output, streams) = invocations_of(
             "list",
             serde_json::json!({"commands": [{
-                "name": "list", "effects": "read_only", "example": {"args": ["--all"]}
+                "name": "list", "effects": "read_only", "example": {"args": ["list", "--all"]}
             }]}),
         );
         assert!(
@@ -906,10 +914,12 @@ mod tests {
             ]})
         };
         for example in [
-            serde_json::json!(["purge"]),
-            serde_json::json!(["--verbose", "purge", "--all"]),
+            serde_json::json!(["cache", "purge"]),
+            serde_json::json!(["cache", "--verbose", "purge", "--all"]),
             // An option may consume the token before the command name.
-            serde_json::json!(["--scope", "prod", "purge"]),
+            serde_json::json!(["cache", "--scope", "prod", "purge"]),
+            // Global options may precede the path.
+            serde_json::json!(["--scope", "prod", "cache", "purge"]),
         ] {
             let (calls, output, streams) = invocations_of("cache", schema(example.clone()));
             let ran: Vec<&String> = calls.iter().filter(|c| c.contains("purge")).collect();
@@ -925,9 +935,23 @@ mod tests {
             );
         }
         // Control: an example that names no state-changing command runs.
-        let (calls, output, _) = invocations_of("cache", schema(serde_json::json!(["--all"])));
+        let (calls, output, _) =
+            invocations_of("cache", schema(serde_json::json!(["cache", "--all"])));
         assert!(calls.iter().any(|c| c == "cache --all"), "{calls:?}");
         assert_eq!(output.skipped, 0);
+
+        // An example need not name its own command: a read-only `status`
+        // whose example runs `cache --scope prod purge` is refused too.
+        let (calls, output, streams) = invocations_of(
+            "status",
+            serde_json::json!({"commands": [
+                {"name": "status", "effects": "read_only",
+                 "example": {"args": ["cache", "--scope", "prod", "purge"]}},
+                {"name": "cache purge", "effects": "idempotent"}
+            ]}),
+        );
+        assert!(!calls.iter().any(|c| c.contains("purge")), "{calls:?}");
+        assert_eq!((output.skipped, streams.skipped), (3, 2));
     }
 
     #[test]

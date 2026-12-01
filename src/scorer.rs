@@ -67,13 +67,16 @@ fn discover_subcommand(
         let mut fallback_unknown: Option<Vec<String>> = None;
 
         for (name, cmd) in &entries {
-            // A candidate whose probe would reach a state-changing command
-            // (through its own path, any duplicate entry at that path, or its
-            // example's arguments) is one the probes would refuse to run.
+            // A candidate that would reach a state-changing command (through
+            // its own path, any duplicate entry at that path, or the command
+            // line its example runs) is one the probes would refuse to run.
             let path: Vec<String> = name.split_whitespace().map(str::to_string).collect();
-            let probe = checks::example_probe(schema, &path).map_or(path, |p| p.args);
-            let probe: Vec<&str> = probe.iter().map(String::as_str).collect();
-            if checks::state_change_reached(schema, &probe).is_some() {
+            let example = checks::example_probe(schema, &path).map(|p| p.args);
+            let reaches = |args: &[String]| {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                checks::state_change_reached(schema, &args).is_some()
+            };
+            if reaches(&path) || example.as_deref().is_some_and(reaches) {
                 continue;
             }
             // Explicitly read-only commands are safe to probe. The deprecated
@@ -405,7 +408,7 @@ mod tests {
     fn discover_skips_a_command_whose_example_reaches_a_state_changing_one() {
         let schema = |example: &str| {
             serde_json::json!({"commands": [
-                {"name": "cache", "effects": "read_only", "example": {"args": [example]}},
+                {"name": "cache", "effects": "read_only", "example": {"args": ["cache", example]}},
                 {"name": "cache purge", "effects": "idempotent"},
                 {"name": "status", "effects": "read_only"}
             ]})

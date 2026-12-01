@@ -49,6 +49,27 @@ fn own_schema_validates_against_clispec_v0_3() {
     assert!(errors.is_empty(), "self-schema invalid: {errors:?}");
 }
 
+/// An example's `args` are the whole command line after the binary, so each
+/// of clispec's own examples names its command and runs as declared.
+#[test]
+fn own_examples_run_as_whole_command_lines() {
+    let output = clispec().args(["schema"]).output().unwrap();
+    let schema: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut seen = 0;
+    for command in schema["commands"].as_array().unwrap() {
+        let Some(args) = command["example"]["args"].as_array() else {
+            continue;
+        };
+        let args: Vec<&str> = args.iter().map(|a| a.as_str().unwrap()).collect();
+        let name = command["name"].as_str().unwrap();
+        assert_eq!(args.first(), Some(&name), "example of `{name}`: {args:?}");
+        let run = clispec().args(&args).output().unwrap();
+        assert!(run.status.success(), "`clispec {}` failed", args.join(" "));
+        seen += 1;
+    }
+    assert!(seen > 0, "no example in the self-schema");
+}
+
 #[test]
 fn completions_zsh() {
     let output = clispec().args(["completions", "zsh"]).output().unwrap();
