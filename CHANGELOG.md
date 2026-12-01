@@ -4,6 +4,29 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.3.1](https://github.com/rvben/clispec-cli/compare/v0.3.0...v0.3.1) - 2026-12-01
+
+### Added
+
+- **nix**: add reproducible package and native checks ([5642b2c](https://github.com/rvben/clispec-cli/commit/5642b2cc17ea56c3f6c708052531dddbb17f86cf))
+
+### Fixed
+
+- **score**: judge piped output by the CI default only as an addition ([23b74b8](https://github.com/rvben/clispec-cli/commit/23b74b8f1d966f8692b23d744e8c1f1ee5c6ec32))
+- **schema**: accept a CI default declared without its markers ([98c6a04](https://github.com/rvben/clispec-cli/commit/98c6a0458891fb747c1e79c7fb6f0f276dbad2b9))
+- **score**: take a declared CI default the scorer cannot parse as declared ([afb5275](https://github.com/rvben/clispec-cli/commit/afb5275b74a45db36b0e66e70f03513bda564d0a))
+- **nix**: take the package homepage from the repository URL ([80dc5e2](https://github.com/rvben/clispec-cli/commit/80dc5e2f75d2900dab473d10bb776cd8fd4d5b6b))
+- **score**: read declared CI markers by the schema's rule ([02208cc](https://github.com/rvben/clispec-cli/commit/02208cce9347c65621d8b097442536c097577b58))
+- **score**: never run a command the schema declares state-changing ([0888754](https://github.com/rvben/clispec-cli/commit/0888754de69db72c5f8a0e81414a3f0592e10d88))
+- **score**: start the probe timeout before feeding stdin ([b52de41](https://github.com/rvben/clispec-cli/commit/b52de41da2aafe1d57afd2d5edf3a6826111bd2e))
+- **score**: require one exit-code contract on every error kind ([075aa4a](https://github.com/rvben/clispec-cli/commit/075aa4aed2959799c75b745583d901a135bed99d))
+- emit JSON under CI in auto output mode ([6a37fc1](https://github.com/rvben/clispec-cli/commit/6a37fc1e0f8896aae022c73f39e245087cb92ecb))
+- **score**: never run a mutating command found through `--` or help ([8b3f194](https://github.com/rvben/clispec-cli/commit/8b3f194adad94791c71bfca1ee9440ee26510ba1))
+- **schema**: model CI output and exit passthrough ([9bbe09c](https://github.com/rvben/clispec-cli/commit/9bbe09c95106a32e9b9d7a1877330591e98c2090))
+- **release**: use package version in dry runs ([cf1578c](https://github.com/rvben/clispec-cli/commit/cf1578ca388f090c032746c387ad545e69ade35d))
+- **ci**: install pinned Rust components ([7bc6149](https://github.com/rvben/clispec-cli/commit/7bc6149f49b201afadb8fb5d8426d146058b3fdf))
+- **release**: upload only current tag artifacts ([2ecac47](https://github.com/rvben/clispec-cli/commit/2ecac4778ef5adb4875be09127941f19353bcd94))
+
 ## [0.3.0](https://github.com/rvben/clispec-cli/compare/v0.2.10...v0.3.0) - 2026-08-13
 
 ### Added
