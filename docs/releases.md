@@ -39,6 +39,11 @@ packaging.
 
 The workflow's own checks are make targets that run locally too:
 `make release-metadata DRY_RUN=true` checks the version and prints the tag a
-release would use, and `make pypi-check` runs the strict twine check on the
-wheels and sdist in `target/wheels` (build them with `maturin build --release`
-and `maturin sdist`). `make check` covers the metadata script's cases.
+release would use. The build steps are make targets too: `make build-tools`
+installs the build tools pinned in `requirements-build.txt` into
+`.venv-build`, `make release-build TARGET=aarch64-apple-darwin` builds one
+target's wheel into `dist/` and its binary into
+`target/<target>/release/clispec` and runs the binary when this host can, and
+`make release-sdist` builds the sdist into `target/wheels`. After those,
+`make pypi-check` runs the strict twine check on the wheels and sdist PyPI
+would receive. `make check` covers the metadata and build scripts' cases.

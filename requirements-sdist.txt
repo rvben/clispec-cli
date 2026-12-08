@@ -1,0 +1,3 @@
+# The tool that builds the release sdist (`make sdist-tools`). Pinned so a dry
+# run and the release it rehearses build with the same tool.
+maturin==1.16.0

@@ -34,6 +34,8 @@ jobs:
           components: rustfmt, clippy
       - name: Run tests
         run: make test
+      - name: Run the release script tests
+        run: make test-scripts
 
   nix:
     name: Nix (${{ matrix.os }})

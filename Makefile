@@ -1,4 +1,4 @@
-.PHONY: build release test test-scripts lint fmt check clean install release-metadata pypi-check release-patch release-minor release-major
+.PHONY: build release test test-scripts lint fmt check clean install release-metadata build-tools sdist-tools release-build release-sdist pypi-check release-patch release-minor release-major
 
 build:
 	cargo build
@@ -11,6 +11,7 @@ test:
 
 test-scripts:
 	scripts/test-release-metadata.sh
+	scripts/test-release-build.sh
 
 lint:
 	cargo fmt -- --check
@@ -33,9 +34,32 @@ install: release
 release-metadata:
 	scripts/release-metadata.sh
 
+# Install the pinned release build tools into BUILD_VENV: everything
+# release-build needs, or only maturin for release-sdist. The release targets
+# below run them from there.
+BUILD_VENV ?= .venv-build
+build-tools:
+	uv venv --allow-existing "$(BUILD_VENV)"
+	uv pip install --python "$(BUILD_VENV)/bin/python" -r requirements-build.txt
+
+sdist-tools:
+	uv venv --allow-existing "$(BUILD_VENV)"
+	uv pip install --python "$(BUILD_VENV)/bin/python" -r requirements-sdist.txt
+
+# Build one target's release wheel (dist/) and binary
+# (target/TARGET/release/clispec), e.g.
+# `make release-build TARGET=aarch64-apple-darwin`. REQUIRE_RUN=true fails when
+# this host cannot run the binary it built.
+release-build:
+	@test -n "$(TARGET)" || { echo "release-build: set TARGET" >&2; exit 2; }
+	venv="$$(cd "$(BUILD_VENV)" && pwd)" && PATH="$$venv/bin:$$PATH" REQUIRE_RUN="$(REQUIRE_RUN)" scripts/release-build.sh "$(TARGET)"
+
+release-sdist:
+	venv="$$(cd "$(BUILD_VENV)" && pwd)" && PATH="$$venv/bin:$$PATH" maturin sdist --out target/wheels
+
 # Check the wheels and sdist PyPI would receive. Locally, build them first
-# with `maturin build --release` and `maturin sdist`.
-PYPI_ARTIFACTS ?= target/wheels/*.whl target/wheels/*.tar.gz
+# with `make release-build` (into dist/) and `make release-sdist`.
+PYPI_ARTIFACTS ?= dist/*.whl target/wheels/*.tar.gz
 pypi-check:
 	uvx --from twine==6.2.0 twine check --strict $(PYPI_ARTIFACTS)
 

@@ -1,0 +1,6 @@
+# Tools that build the release wheels and binaries (`make build-tools`): the
+# sdist's maturin plus the zig linker. Pinned so a dry run and the release it
+# rehearses build with the same tools.
+-r requirements-sdist.txt
+ziglang==0.17.1
+cargo-zigbuild==0.24.1
