@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build the release wheel into dist/ and the release binary into
-# target/TARGET/release/clispec for one Rust target, then run the binary when
+# target/TARGET/release/clispec for one Rust target, check that both were
+# built by the toolchain rust-toolchain.toml selects (check-toolchain.sh),
+# then run the binary when
 # this host can execute it (REQUIRE_RUN=true makes a host that cannot an
 # error, as the Release workflow does). Linux wheels and binaries are linked
 # through zig against the glibc floor of their wheel's manylinux tag, so they
@@ -47,6 +49,20 @@ esac
 
 binary="target/${target}/release/clispec"
 test -x "$binary"
+
+# maturin builds the wheel's copy of the binary in a cargo run of its own.
+wheels=(dist/*.whl)
+if [[ ${#wheels[@]} -ne 1 || ! -f "${wheels[0]}" ]]; then
+  echo "release-build: expected one wheel in dist/, found: ${wheels[*]}" >&2
+  exit 1
+fi
+wheel_binary="target/${target}/wheel/clispec"
+mkdir -p "target/${target}/wheel"
+unzip -p "${wheels[0]}" '*.data/scripts/clispec' > "$wheel_binary"
+
+# Both copies must come from the compiler rust-toolchain.toml pins, whichever
+# one cargo and maturin selected.
+"$BASH" "$(dirname "$0")/check-toolchain.sh" "$target" "$binary" "$wheel_binary"
 
 # Linux runs its own architecture. A Mac is asked whether it can launch the
 # target's architecture: uname -m reports x86_64 in a shell under Rosetta,

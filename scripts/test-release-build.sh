@@ -1,22 +1,48 @@
 #!/usr/bin/env bash
-# Cases for scripts/release-build.sh with maturin, cargo, uname and arch
-# stubbed, so each target's build commands and the binary check run without a
-# real build.
+# Cases for scripts/release-build.sh with maturin, cargo, rustup, uname and
+# arch stubbed, so each target's build commands, the compiler check of the
+# built binaries and the run check go without a real build.
 set -uo pipefail
 
 script="$(cd "$(dirname "$0")" && pwd)/release-build.sh"
 work=$(mktemp -d) && [[ -d "$work" ]] || { echo "release-build: cannot create a work directory" >&2; exit 1; }
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/bin" "$work/tree"
+mkdir -p "$work/bin" "$work/tree" "$work/home"
 
+pinned_commit=20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+other_commit=0ef1bc386059596dada8fb65b50425aab2ea637a
+
+# rustup resolves the tree's rust-toolchain.toml to a toolchain with every
+# target installed, whose rustc reports STUB_PIN_COMMIT.
+cat > "$work/bin/rustup" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  "show active-toolchain") echo "1.100.1-stub (overridden by '$(pwd -P)/rust-toolchain.toml')" ;;
+  "target list --installed --toolchain 1.100.1-stub") printf '%s\n' aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin ;;
+  "run 1.100.1-stub rustc -vV") printf 'rustc 1.100.1 (stub)\ncommit-hash: %s\n' "$STUB_PIN_COMMIT" ;;
+  *) echo "rustup stub: unexpected arguments: $*" >&2; exit 64 ;;
+esac
+EOF
+# maturin writes a wheel into --out holding the binary where maturin puts it,
+# built by STUB_WHEEL_COMMIT's compiler. STUB_NO_WHEEL=true leaves it out;
+# STUB_SECOND_WHEEL=true writes another beside it.
 cat > "$work/bin/maturin" <<'EOF'
 #!/usr/bin/env bash
 echo "maturin $*" >> "$STUB_LOG"
+[[ "${STUB_NO_WHEEL:-false}" == true ]] && exit 0
+mkdir -p dist
+python3 -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as wheel:
+    wheel.writestr("clispec-9.9.9.dist-info/METADATA", "Name: clispec\n")
+    wheel.writestr("clispec-9.9.9.data/scripts/clispec", "#!/bin/sh\n# /rustc/%s/library/std/src/panicking.rs\n" % sys.argv[2])
+' dist/clispec-9.9.9-py3-none-any.whl "$STUB_WHEEL_COMMIT"
+[[ "${STUB_SECOND_WHEEL:-false}" == true ]] && cp dist/clispec-9.9.9-py3-none-any.whl dist/clispec-9.9.9-py3-none-other.whl
+exit 0
 EOF
 # cargo and cargo-zigbuild write the binary where the real ones do: under
 # CARGO_TARGET_DIR (default target/) and the target triple without a glibc
-# suffix. STUB_NO_BINARY=true leaves it out; STUB_BAD_BINARY=true writes one
-# that fails when run.
+# suffix, built by STUB_BINARY_COMMIT's compiler. STUB_NO_BINARY=true leaves
+# it out; STUB_BAD_BINARY=true writes one that fails when run.
 cat > "$work/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 echo "$(basename "$0") $*" >> "$STUB_LOG"
@@ -33,6 +59,7 @@ if [[ "${STUB_BAD_BINARY:-false}" == true ]]; then
 else
   printf '#!/bin/sh\necho "clispec 9.9.9"\n' > "$dir/clispec"
 fi
+printf '# /rustc/%s/library/core/src/panicking.rs\n' "$STUB_BINARY_COMMIT" >> "$dir/clispec"
 chmod +x "$dir/clispec"
 EOF
 cat > "$work/bin/uname" <<'EOF'
@@ -49,8 +76,8 @@ cp "$work/bin/cargo" "$work/bin/cargo-zigbuild"
 chmod +x "$work/bin/"*
 failures=0
 
-# fresh: empty the build tree.
-fresh() { rm -rf "$work/tree" && mkdir -p "$work/tree"; }
+# fresh: empty the build tree, but for its rust-toolchain.toml.
+fresh() { rm -rf "$work/tree" && mkdir -p "$work/tree" && touch "$work/tree/rust-toolchain.toml"; }
 
 # run <os> <arch> <target> [VAR=value...]: runs in the current build tree and
 # sets $status, $out and $log.
@@ -58,7 +85,8 @@ run() {
   local os=$1 arch=$2 target=$3
   shift 3
   : > "$work/log"
-  out=$(cd "$work/tree" && env -i PATH="$work/bin:$PATH" STUB_LOG="$work/log" STUB_OS="$os" STUB_ARCH="$arch" "$@" bash "$script" "$target" 2>&1)
+  out=$(cd "$work/tree" && env -i HOME="$work/home" PATH="$work/bin:$PATH" STUB_LOG="$work/log" STUB_OS="$os" STUB_ARCH="$arch" \
+    STUB_PIN_COMMIT="$pinned_commit" STUB_BINARY_COMMIT="$pinned_commit" STUB_WHEEL_COMMIT="$pinned_commit" "$@" "$BASH" "$script" "$target" 2>&1)
   status=$?
   log=$(cat "$work/log")
 }
@@ -128,6 +156,24 @@ fresh; run Linux x86_64 x86_64-unknown-linux-gnu STUB_BAD_BINARY=true
 [[ $status -ne 0 ]] || fail "a binary that fails to run fails the build"
 fresh; run Linux x86_64 x86_64-unknown-linux-gnu STUB_NO_BINARY=true
 [[ $status -ne 0 ]] || fail "a missing binary fails the build"
+
+# The binary and the wheel's copy must both come from the pinned compiler,
+# checked before the binary runs; a wheel must be there to check.
+fresh; run Linux x86_64 x86_64-unknown-linux-gnu
+[[ $status -eq 0 && "$out" == *"1.100.1-stub with x86_64-unknown-linux-gnu built target/x86_64-unknown-linux-gnu/release/clispec target/x86_64-unknown-linux-gnu/wheel/clispec"* ]] \
+  || fail "the binary and the wheel's binary are checked against the pinned compiler"
+fresh; run Linux x86_64 x86_64-unknown-linux-gnu STUB_BINARY_COMMIT="$other_commit"
+[[ $status -ne 0 && "$out" == *"target/x86_64-unknown-linux-gnu/release/clispec was built by rustc commit(s) $other_commit"* && "$out" != *"clispec 9.9.9"* ]] \
+  || fail "a binary from another compiler fails the build before it runs"
+fresh; run Darwin arm64 x86_64-apple-darwin STUB_BINARY_COMMIT="$other_commit"
+[[ $status -ne 0 && "$out" == *"built by rustc commit(s) $other_commit"* ]] || fail "a binary this host cannot run is checked too"
+fresh; run Linux x86_64 x86_64-unknown-linux-gnu STUB_WHEEL_COMMIT="$other_commit"
+[[ $status -ne 0 && "$out" == *"target/x86_64-unknown-linux-gnu/wheel/clispec was built by rustc commit(s) $other_commit"* ]] \
+  || fail "a wheel binary from another compiler fails the build"
+fresh; run Linux x86_64 x86_64-unknown-linux-gnu STUB_NO_WHEEL=true
+[[ $status -ne 0 && "$out" == *"expected one wheel in dist/"* ]] || fail "a build that leaves no wheel fails"
+fresh; run Linux x86_64 x86_64-unknown-linux-gnu STUB_SECOND_WHEEL=true
+[[ $status -ne 0 && "$out" == *"expected one wheel in dist/"* ]] || fail "a build that leaves two wheels fails"
 
 # The binary lands in the repository's target/ whatever CARGO_TARGET_DIR says.
 fresh; run Linux x86_64 x86_64-unknown-linux-gnu CARGO_TARGET_DIR="$work/elsewhere"

@@ -1,4 +1,4 @@
-.PHONY: build release test test-scripts lint fmt check clean install release-metadata build-tools sdist-tools release-build release-sdist pypi-check release-patch release-minor release-major
+.PHONY: build release test test-scripts lint fmt check clean install release-metadata toolchain-check build-tools sdist-tools release-build release-sdist pypi-check release-patch release-minor release-major
 
 build:
 	cargo build
@@ -12,6 +12,11 @@ test:
 test-scripts:
 	scripts/test-release-metadata.sh
 	scripts/test-release-build.sh
+	scripts/test-check-toolchain.sh
+	# The Mac release jobs run these scripts under macOS's own /bin/bash 3.2.
+	if [ "$$(uname -s)" = Darwin ]; then \
+		/bin/bash scripts/test-release-build.sh && /bin/bash scripts/test-check-toolchain.sh; \
+	fi
 
 lint:
 	cargo fmt -- --check
@@ -34,6 +39,14 @@ install: release
 release-metadata:
 	scripts/release-metadata.sh
 
+# Check that rustup resolves the toolchain rust-toolchain.toml selects and has
+# TARGET installed for it, e.g. `make toolchain-check TARGET=aarch64-apple-darwin`.
+# It installs nothing; release-build checks the binaries it built against the
+# same toolchain.
+toolchain-check:
+	@test -n "$(TARGET)" || { echo "toolchain-check: set TARGET" >&2; exit 2; }
+	scripts/check-toolchain.sh "$(TARGET)"
+
 # Install the pinned release build tools into BUILD_VENV: everything
 # release-build needs, or only maturin for release-sdist. The release targets
 # below run them from there.
@@ -48,8 +61,9 @@ sdist-tools:
 
 # Build one target's release wheel (dist/) and binary
 # (target/TARGET/release/clispec), e.g.
-# `make release-build TARGET=aarch64-apple-darwin`. REQUIRE_RUN=true fails when
-# this host cannot run the binary it built.
+# `make release-build TARGET=aarch64-apple-darwin`. Fails unless the binary and
+# the wheel's copy were built by the toolchain rust-toolchain.toml selects;
+# REQUIRE_RUN=true also fails when this host cannot run the binary it built.
 release-build:
 	@test -n "$(TARGET)" || { echo "release-build: set TARGET" >&2; exit 2; }
 	venv="$$(cd "$(BUILD_VENV)" && pwd)" && PATH="$$venv/bin:$$PATH" REQUIRE_RUN="$(REQUIRE_RUN)" scripts/release-build.sh "$(TARGET)"
