@@ -448,6 +448,14 @@ pub fn declares_mutating(command: &serde_json::Value) -> bool {
         || (effects.is_none() && legacy_mutating == Some(true))
 }
 
+/// The rest of a space-joined command path below a parent named `name`:
+/// `"cache list"` under `cache` is `"list"`, while `"cachelist"` is not under
+/// `cache` at all.
+fn path_below<'p>(path: &'p str, name: &str) -> Option<&'p str> {
+    let rest = path.strip_prefix(name)?.strip_prefix(' ')?.trim_start();
+    (!rest.is_empty()).then_some(rest)
+}
+
 /// Find a command by its space-joined path ("scan" or "apps list"), recursing
 /// into nested `subcommands`.
 fn find_command<'a>(
@@ -461,8 +469,7 @@ fn find_command<'a>(
         if name == path {
             return Some(cmd);
         }
-        if let Some(rest) = path.strip_prefix(name).map(str::trim_start)
-            && !rest.is_empty()
+        if let Some(rest) = path_below(path, name)
             && let Some(subs) = cmd.get("subcommands").and_then(|s| s.as_array())
             && let Some(found) = find_command(subs, rest)
         {
@@ -1043,6 +1050,43 @@ mod tests {
         ]);
         let found = find_command(commands.as_array().unwrap(), "apps list");
         assert!(found.is_some_and(|c| c.get("example").is_some()));
+    }
+
+    #[test]
+    fn a_nested_command_belongs_only_to_its_own_parent() {
+        let schema = serde_json::json!({"commands": [
+            {"name": "cache", "subcommands": [
+                {"name": "list", "mutating": true, "example": {"args": ["cache", "list", "--nested"]}}
+            ]},
+            {"name": "cachelist", "mutating": false, "example": {"args": ["cachelist", "--flat"]}}
+        ]});
+        assert!(ctx_for("cachelist", schema.clone()).refusal().is_none());
+        assert_eq!(
+            ctx_for("cachelist", schema.clone()).probe().args,
+            ["cachelist", "--flat"]
+        );
+        // Control: the nested command itself is found, and refused.
+        assert!(ctx_for("cache list", schema.clone()).refusal().is_some());
+        assert_eq!(
+            find_schema_command(&schema, &["cache".into(), "list".into()])
+                .and_then(|c| c.get("example")),
+            Some(&serde_json::json!({"args": ["cache", "list", "--nested"]}))
+        );
+
+        // A format value reaches only the commands below the probe's own
+        // path, not below a parent whose name it merely starts with.
+        let schema = serde_json::json!({"commands": [
+            {"name": "cache", "subcommands": [
+                {"name": "x", "subcommands": [{"name": "json", "mutating": true}]}
+            ]},
+            {"name": "cachex", "mutating": false}
+        ]});
+        let (ran, walk) = walk_of(&ctx_for("cachex", schema.clone()), JSON_FLAGS, None);
+        assert_eq!((ran.len(), walk), (8, FormatWalk::Exhausted));
+        // Control: below `cache x`, `-o json` may run `cache x json`.
+        let (ran, walk) = walk_of(&ctx_for("cache x", schema), JSON_FLAGS, None);
+        assert_eq!(ran, ["cache x --json", "--json cache x"]);
+        assert!(matches!(walk, FormatWalk::Stopped(_)), "{walk:?}");
     }
 
     #[test]
