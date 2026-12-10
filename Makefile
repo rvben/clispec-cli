@@ -1,4 +1,4 @@
-.PHONY: build release test test-scripts lint fmt check clean install release-metadata toolchain-check build-tools sdist-tools release-build release-sdist pypi-check release-patch release-minor release-major
+.PHONY: build release test test-scripts lint fmt check clean install nix-fmt-check nix-eval nix-shell-check nix-check nix-ci release-metadata toolchain-check build-tools sdist-tools release-build release-sdist pypi-check release-patch release-minor release-major
 
 build:
 	cargo build
@@ -26,6 +26,24 @@ fmt:
 	cargo fmt
 
 check: lint test test-scripts
+
+# The Nix job of CI, one step per target; `make nix-ci` runs them all.
+nix-fmt-check:
+	nix fmt -- --check flake.nix nix/*.nix
+
+# Evaluate every supported platform without building during evaluation.
+nix-eval:
+	nix flake check --all-systems --no-build --no-update-lock-file --option allow-import-from-derivation false
+
+# The development shell provides the tools the Makefile and editors use.
+nix-shell-check:
+	nix develop --command bash -euc 'cargo --version; rustc --version; cargo nextest --version; test -d "$$RUST_SRC_PATH"'
+
+# Build and test the native packages.
+nix-check:
+	nix flake check --print-build-logs --no-update-lock-file
+
+nix-ci: nix-fmt-check nix-eval nix-shell-check nix-check
 
 clean:
 	cargo clean
