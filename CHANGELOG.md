@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.3.2](https://github.com/rvben/clispec-cli/compare/v0.3.1...v0.3.2) - 2026-12-10
+
+### Fixed
+
+- **score**: match a nested command only below its own parent ([f835ec5](https://github.com/rvben/clispec-cli/commit/f835ec573948421a7fbb7919a7ea46e702fbb520))
+
 ## [0.3.1](https://github.com/rvben/clispec-cli/compare/v0.3.0...v0.3.1) - 2026-12-01
 
 ### Added
